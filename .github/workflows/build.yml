@@ -45,5 +45,5 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: EnglishVocabAndroid-debug
+          name: EnglishVocabAndroid-v22-debug
           path: app/build/outputs/apk/debug/app-debug.apk
