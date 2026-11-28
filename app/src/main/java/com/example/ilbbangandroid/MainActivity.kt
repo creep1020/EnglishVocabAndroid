@@ -48,6 +48,24 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
 
+    private var backupPayload: String? = null
+    private var fileCallback: android.webkit.ValueCallback<Array<Uri>>? = null
+    private val backupSave = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val payload = backupPayload
+        backupPayload = null
+        if (uri == null || payload == null) { backupStatus(false, "백업 저장을 취소했어요.") }
+        else try {
+            contentResolver.openOutputStream(uri, "wt")?.use { it.write(payload.toByteArray(Charsets.UTF_8)) } ?: error("파일 열기 실패")
+            backupStatus(true, "백업 파일을 저장했어요.")
+        } catch (e: Exception) { backupStatus(false, "백업 저장 실패: ${e.message}") }
+    }
+    private val backupPick = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        fileCallback?.onReceiveValue(uri?.let { arrayOf(it) })
+        fileCallback = null
+    }
+    private fun backupStatus(ok: Boolean, message: String) {
+        if (isTrustedPage()) webView?.evaluateJavascript("window.onVocabBackupSaved && window.onVocabBackupSaved($ok, ${JSONObject.quote(message)})", null)
+    }
     private var webView: WebView? = null
     private var textToSpeech: TextToSpeech? = null
     @Volatile private var ttsReady = false
@@ -98,7 +116,7 @@ class MainActivity : ComponentActivity() {
                 javaScriptEnabled = true
                 domStorageEnabled = true
                 databaseEnabled = true
-                cacheMode = WebSettings.LOAD_DEFAULT
+                cacheMode = WebSettings.LOAD_NO_CACHE
                 mediaPlaybackRequiresUserGesture = false
                 allowFileAccess = false
                 allowContentAccess = false
@@ -164,7 +182,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            browser.webChromeClient = WebChromeClient()
+            browser.webChromeClient = object : WebChromeClient() {
+                override fun onShowFileChooser(view: WebView, callback: android.webkit.ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                    if (!isTrustedPage()) { callback.onReceiveValue(null); return true }
+                    fileCallback?.onReceiveValue(null)
+                    fileCallback = callback
+                    try { backupPick.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
+                    catch (e: Exception) { fileCallback?.onReceiveValue(null); fileCallback = null; backupStatus(false, "파일 선택 실패: ${e.message}") }
+                    return true
+                }
+            }
             browser.systemUiVisibility = View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             setContentView(browser)
             if (savedInstanceState == null) {
@@ -181,6 +208,19 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class NativeVoiceBridge {
+        @JavascriptInterface
+        fun saveBackup(payload: String) {
+            runOnUiThread {
+                if (!isTrustedPage()) return@runOnUiThread
+                if (backupPayload != null) return@runOnUiThread
+                if (payload.length > 10000000) { backupStatus(false, "백업 파일이 너무 큽니다."); return@runOnUiThread }
+                try {
+                    backupPayload = payload
+                    backupSave.launch("english-vocab-backup.json")
+                } catch (e: Exception) { backupPayload = null; backupStatus(false, "백업 저장 실패: ${e.message}") }
+            }
+        }
+
         @JavascriptInterface
         fun startRecording(requestId: String, mode: String) {
             runOnUiThread {
